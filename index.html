@@ -525,9 +525,9 @@ for (const sx of [-0.50, 0.50]) {                                               
     new THREE.MeshBasicMaterial({ color: PAL.white, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
   l.position.set(sx, 0.52, -2.98); l.rotation.y = Math.PI; car.add(l);
   // headlight beam cone
-  const beam = new THREE.Mesh(new THREE.ConeGeometry(1.7, 13, 10, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0x8fd0ff, transparent: true, opacity: 0.055, blending: THREE.AdditiveBlending, depthWrite: false, fog: true, side: THREE.DoubleSide }));
-  beam.rotation.x = Math.PI / 2; beam.position.set(sx * 1.4, 0.5, -9.2); car.add(beam);
+  const beam = new THREE.Mesh(new THREE.ConeGeometry(1.15, 9, 8, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x8fd0ff, transparent: true, opacity: 0.018, blending: THREE.AdditiveBlending, depthWrite: false, fog: true }));
+  beam.rotation.x = Math.PI / 2; beam.position.set(sx, 0.48, -7.0); car.add(beam);
 }
 const wheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.26, 12);
 wheelGeo.rotateZ(Math.PI / 2);
