@@ -195,8 +195,8 @@ const PAL = {
   amber:  new THREE.Color('#ffb03a'),
   violet: new THREE.Color('#a970ff'),
   white:  new THREE.Color('#e8f6ff'),
-  road:   new THREE.Color('#171320'),
-  roadE:  new THREE.Color('#0a0812'),
+  road:   new THREE.Color('#100e18'),
+  roadE:  new THREE.Color('#07060d'),
   shoul:  new THREE.Color('#191228'),
   dirt:   new THREE.Color('#08060f'),
   far:    new THREE.Color('#040309'),
@@ -311,12 +311,16 @@ scene.add(sky);
 /* ---------------- road chunks (rolling window) ---------------- */
 // lateral cross-section: [lateral offset, height offset, colour]
 const COLS = [
-  [-180, -22, PAL.far], [-70, -8, PAL.dirt], [-26, -1.0, PAL.dirt],
-  [-C.shoulder, 0.10, PAL.shoul], [-C.roadHalf, 0.0, PAL.roadE], [0, 0.0, PAL.road],
-  [C.roadHalf, 0.0, PAL.roadE], [C.shoulder, 0.10, PAL.shoul],
-  [26, -1.0, PAL.dirt], [70, -8, PAL.dirt], [180, -22, PAL.far]
+  [-180, -22, 'far'], [-70, -8, 'dirt'], [-26, -1.0, 'dirt'],
+  [-C.shoulder, 0.10, 'dirt'], [-C.shoulder, 0.10, 'rumble'],
+  [-C.roadHalf, 0.03, 'rumble'], [-C.roadHalf, 0.0, 'edge'],
+  [0, 0.0, 'road'],
+  [C.roadHalf, 0.0, 'edge'], [C.roadHalf, 0.03, 'rumble'],
+  [C.shoulder, 0.10, 'rumble'], [C.shoulder, 0.10, 'dirt'],
+  [26, -1.0, 'dirt'], [70, -8, 'dirt'], [180, -22, 'far']
 ];
-const RUMBLE = [new THREE.Color('#2a0c24'), new THREE.Color('#0b1f2a')];
+const RUMBLE = [new THREE.Color('#ff2f87'), new THREE.Color('#38e8ff')];
+const ROLE = { far: PAL.far, dirt: PAL.dirt, edge: PAL.roadE, road: PAL.road };
 const solidMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true });
 const glowMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide });
 
@@ -357,16 +361,18 @@ function fillChunk(ch, s0) {
     const f = frameAt(s);
     const shade = 0.82 + 0.30 * (0.5 + 0.5 * Math.sin(s * 0.7)) * (0.5 + 0.5 * Math.sin(s * 0.19 + 1.1));
     for (let j = 0; j < cols; j++) {
-      const [lat, dy, c] = COLS[j];
+      const lat = COLS[j][0], dy = COLS[j][1], role = COLS[j][2];
       pos[p]     = f.x + f.rxx * lat;
       pos[p + 1] = f.y + dy;
       pos[p + 2] = f.z + f.rxz * lat;
       let cr, cg, cb;
-      if (j === 3 || j === 7) {                     // rumble strip: alternating stripes
+      if (role === 'rumble') {                      // alternating kerb stripes
         const rc = RUMBLE[i & 1];
-        cr = rc.r; cg = rc.g; cb = rc.b;
+        const k = 0.42 + 0.10 * Math.sin(s * 0.5);
+        cr = rc.r * k; cg = rc.g * k; cb = rc.b * k;
       } else {
-        const k = (j === 4 || j === 5 || j === 6) ? shade : shade * 0.85;
+        const c = ROLE[role];
+        const k = (role === 'road' || role === 'edge') ? shade : shade * 0.8;
         cr = c.r * k; cg = c.g * k; cb = c.b * k;
       }
       col[p] = cr; col[p + 1] = cg; col[p + 2] = cb;
@@ -396,17 +402,17 @@ function fillChunk(ch, s0) {
   };
   for (const side of [-1, 1]) {
     const lat = (C.roadHalf - 0.45) * side;
-    put(s0, lat - 0.26*side, s0 + C.chunkLen, lat + 0.26*side, 0, PAL.cyan.r, PAL.cyan.g, PAL.cyan.b, 0.85);
+    put(s0, lat - 0.30*side, s0 + C.chunkLen, lat + 0.30*side, 0, PAL.cyan.r, PAL.cyan.g, PAL.cyan.b, 1.35);
   }
   for (const side of [-1, 1]) {
     const lat = (C.shoulder - 0.2) * side;
-    put(s0, lat - 0.14*side, s0 + C.chunkLen, lat + 0.14*side, 0, PAL.mag.r, PAL.mag.g, PAL.mag.b, 0.22);
+    put(s0, lat - 0.16*side, s0 + C.chunkLen, lat + 0.16*side, 0, PAL.mag.r, PAL.mag.g, PAL.mag.b, 0.30);
   }
-  put(s0, -5.2, s0 + C.chunkLen, 5.2, 0, PAL.violet.r, PAL.violet.g, PAL.violet.b, 0.045);
+  put(s0, -5.2, s0 + C.chunkLen, 5.2, 0, PAL.violet.r, PAL.violet.g, PAL.violet.b, 0.03);
   const first = Math.ceil(s0 / DASH) * DASH;
   for (let ss = first; ss < s0 + C.chunkLen; ss += DASH) {
     for (const lat of [-3.05, 3.05]) {
-      put(ss, lat - 0.13, ss + DASH_ON, lat + 0.13, 0, PAL.white.r, PAL.white.g, PAL.white.b, 0.42);
+      put(ss, lat - 0.15, ss + DASH_ON, lat + 0.15, 0, PAL.white.r, PAL.white.g, PAL.white.b, 0.95);
     }
   }
   ch.gg.setDrawRange(0, verts);
@@ -492,11 +498,11 @@ for (let i = 0; i < BOOST_N; i++) boosts.push({ s: 180 + i * 260, lat: (Math.ran
 /* ---------------- player car ---------------- */
 const car = new THREE.Group();
 car.rotation.order = 'YXZ';
-const bodyMat  = new THREE.MeshBasicMaterial({ color: 0x262242, fog: true });
+const bodyMat  = new THREE.MeshBasicMaterial({ color: 0x322d5c, fog: true });
 const trimMat  = new THREE.MeshBasicMaterial({ color: 0x1b2645, fog: true });
 const neonMat  = new THREE.MeshBasicMaterial({ color: PAL.cyan, fog: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
 const hotMat   = new THREE.MeshBasicMaterial({ color: PAL.mag, fog: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
-const glassMat = new THREE.MeshBasicMaterial({ color: 0x0a1826, fog: true });
+const glassMat = new THREE.MeshBasicMaterial({ color: 0x1d4a6b, fog: true, transparent: true, opacity: 0.85 });
 
 function taper(g, fx, fy) {
   const p = g.attributes.position;
@@ -510,7 +516,11 @@ part(taper(new THREE.BoxGeometry(1.56, 0.30, 1.35), 0.42, 0.40), bodyMat, 0, 0.4
 part(new THREE.BoxGeometry(0.36, 0.20, 2.0), trimMat, -0.95, 0.40, -0.15);                // side pod L
 part(new THREE.BoxGeometry(0.36, 0.20, 2.0), trimMat, 0.95, 0.40, -0.15);                 // side pod R
 part(new THREE.BoxGeometry(1.70, 0.24, 2.25), trimMat, 0, 0.72, 0.5);                     // rear deck
+part(new THREE.BoxGeometry(1.46, 0.03, 1.10), bodyMat, 0, 0.85, 1.30);                    // engine cover catch-light
 part(taper(new THREE.BoxGeometry(1.34, 0.36, 1.65), 0.82, 0.45), glassMat, 0, 0.90, 0.0);  // canopy
+part(new THREE.BoxGeometry(0.34, 0.20, 0.20), bodyMat, -0.34, 0.80, 0.42);                // headrests
+part(new THREE.BoxGeometry(0.34, 0.20, 0.20), bodyMat, 0.34, 0.80, 0.42);
+part(new THREE.BoxGeometry(0.90, 0.30, 0.10), trimMat, 0, 0.74, -0.30);                    // dash
 part(new THREE.BoxGeometry(1.36, 0.03, 0.10), neonMat, 0, 1.06, -0.62);                   // canopy rim
 part(new THREE.BoxGeometry(1.46, 0.05, 0.46), trimMat, 0, 1.00, 1.88);                     // wing
 part(new THREE.BoxGeometry(0.07, 0.24, 0.28), trimMat, -0.58, 0.88, 1.9);
@@ -524,10 +534,6 @@ for (const sx of [-0.50, 0.50]) {                                               
   const l = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.11),
     new THREE.MeshBasicMaterial({ color: PAL.white, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, fog: false }));
   l.position.set(sx, 0.52, -2.98); l.rotation.y = Math.PI; car.add(l);
-  // headlight beam cone
-  const beam = new THREE.Mesh(new THREE.ConeGeometry(1.15, 9, 8, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0x8fd0ff, transparent: true, opacity: 0.018, blending: THREE.AdditiveBlending, depthWrite: false, fog: true }));
-  beam.rotation.x = Math.PI / 2; beam.position.set(sx, 0.48, -7.0); car.add(beam);
 }
 const wheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.26, 12);
 wheelGeo.rotateZ(Math.PI / 2);
@@ -549,7 +555,7 @@ pool.rotation.x = -Math.PI / 2; pool.position.set(0, 0.07, -12); car.add(pool);
 scene.add(car);
 
 /* ---------------- traffic ---------------- */
-const TR_N = 7;
+const TR_N = 12;
 const trBodyGeo = new THREE.BoxGeometry(2.0, 0.86, 4.1);
 const trBodyMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: true });
 const trBody = new THREE.InstancedMesh(trBodyGeo, trBodyMat, TR_N);
@@ -568,7 +574,7 @@ scene.add(trBody, trCab, trLamp);
 const TR_COLS = [PAL.violet, PAL.cyan, PAL.amber, PAL.mag, new THREE.Color('#2fd1a0')];
 const traffic = [];
 for (let i = 0; i < TR_N; i++) {
-  const t = { s: 220 + i * 160, lat: [-6, -3, 0, 3, 6][i % 5], sp: 26 + Math.random() * 26, vs: 0, vlat: 0, col: TR_COLS[i % TR_COLS.length] };
+  const t = { s: 150 + i * 55, lat: [-6.4, -3.2, 0, 3.2, 6.4][i % 5], sp: 22 + Math.random() * 24, vs: 0, vlat: 0, col: TR_COLS[i % TR_COLS.length] };
   traffic.push(t);
   trBody.setColorAt(i, t.col);
 }
@@ -609,7 +615,7 @@ function spawn(x, y, z, vx, vy, vz, size, life, col) {
 }
 
 /* ---------------- speed lines ---------------- */
-const SL_N = 78;
+const SL_N = 62;
 const slPos = new Float32Array(SL_N * 6), slCol = new Float32Array(SL_N * 6);
 const slGeo = new THREE.BufferGeometry();
 slGeo.setAttribute('position', new THREE.BufferAttribute(slPos, 3));
@@ -788,7 +794,7 @@ function startRun() {
   let i = 0;
   for (const ch of chunkList) { fillChunk(ch, (i - 1) * C.chunkLen); i++; }
   chunkFar = (C.chunks - 2) * C.chunkLen;
-  traffic.forEach((t, k) => { t.s = 240 + k * 150; t.vs = 0; t.vlat = 0; });
+  traffic.forEach((t, k) => { t.s = 150 + k * 55; t.lat = LANES[k % LANES.length]; t.sp = 22 + Math.random() * 24; t.vs = 0; t.vlat = 0; });
   for (const p of parts) p.life = 0;
   S.best = S.best || 0;
 }
@@ -1048,9 +1054,15 @@ function updatePhysics(dt) {
     if (tr.lat > 7.4) { tr.lat = 7.4; tr.vlat *= -0.3; }
     if (tr.lat < -7.4) { tr.lat = -7.4; tr.vlat *= -0.3; }
     if (tr.s < S.s - 60) {
-      tr.s = S.s + 420 + Math.random() * 780;
-      tr.lat = LANES[(Math.random() * LANES.length) | 0];
-      tr.sp = 24 + Math.random() * 30;
+      // bias the respawn into the player's half of the road so there is always something to pass
+      const near = LANES.filter(l => Math.abs(l - S.lat) < 7.6);
+      tr.lat = (Math.random() < 0.7 && near.length)
+        ? near[(Math.random() * near.length) | 0]
+        : LANES[(Math.random() * LANES.length) | 0];
+      let far = S.s + 150 + Math.random() * 380;
+      for (const o of traffic) if (o !== tr && Math.abs(o.s - far) < 26 && Math.abs(o.lat - tr.lat) < 2.6) far += 34;
+      tr.s = far;
+      tr.sp = 22 + Math.random() * 24;
       tr.vs = 0; tr.vlat = 0;
       continue;
     }
@@ -1267,13 +1279,6 @@ window.__game = {
                   recovery: +S.recovery.toFixed(2), hitStop: +S.hitStop.toFixed(3), shake: +S.shake.toFixed(2) }),
   dbg: () => ({ frames: perf.frames, prof: { phys: +prof.phys.toFixed(2), scene: +prof.scene.toFixed(2), misc: +prof.misc.toFixed(2), draw: +prof.draw.toFixed(2) }, avgMs: +perf.avgMs.toFixed(1), pr: +PR.toFixed(2), maxPR: perf.maxPR, dpr: devicePixelRatio }),
   setInput: o => Object.assign(ext, o),
-  // verification helper: park a traffic car in the player's path with a lateral offset
-  stageHit: (latOff, aheadS) => {
-    const tr = traffic[0];
-    tr.s = S.s + (aheadS ?? 12); tr.lat = S.lat + (latOff ?? 0.6);
-    tr.sp = 30; tr.vs = 0; tr.vlat = 0;
-    return { s: tr.s, lat: tr.lat };
-  },
   setMode: m => { S.mode = m; },
   S, C
 };
