@@ -555,7 +555,7 @@ pool.rotation.x = -Math.PI / 2; pool.position.set(0, 0.07, -12); car.add(pool);
 scene.add(car);
 
 /* ---------------- traffic ---------------- */
-const TR_N = 12;
+const TR_N = 18;
 const trBodyGeo = new THREE.BoxGeometry(2.0, 0.86, 4.1);
 const trBodyMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: true });
 const trBody = new THREE.InstancedMesh(trBodyGeo, trBodyMat, TR_N);
@@ -565,7 +565,7 @@ const trCabGeo = new THREE.BoxGeometry(1.55, 0.55, 1.8);
 const trCabMat = new THREE.MeshBasicMaterial({ color: 0x0a1420, fog: true });
 const trCab = new THREE.InstancedMesh(trCabGeo, trCabMat, TR_N);
 trCab.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-const trLampGeo = new THREE.PlaneGeometry(1.7, 0.42);
+const trLampGeo = new THREE.PlaneGeometry(2.05, 0.5);
 const trLampMat = new THREE.MeshBasicMaterial({ color: 0xff3355, map: TEX.glow, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
 const trLamp = new THREE.InstancedMesh(trLampGeo, trLampMat, TR_N);
 trLamp.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -574,7 +574,7 @@ scene.add(trBody, trCab, trLamp);
 const TR_COLS = [PAL.violet, PAL.cyan, PAL.amber, PAL.mag, new THREE.Color('#2fd1a0')];
 const traffic = [];
 for (let i = 0; i < TR_N; i++) {
-  const t = { s: 150 + i * 55, lat: [-6.4, -3.2, 0, 3.2, 6.4][i % 5], sp: 22 + Math.random() * 24, vs: 0, vlat: 0, col: TR_COLS[i % TR_COLS.length] };
+  const t = { s: 100 + i * 34, lat: [-6.4, -3.2, 0, 3.2, 6.4][i % 5], sp: 22 + Math.random() * 24, vs: 0, vlat: 0, col: TR_COLS[i % TR_COLS.length] };
   traffic.push(t);
   trBody.setColorAt(i, t.col);
 }
@@ -794,7 +794,7 @@ function startRun() {
   let i = 0;
   for (const ch of chunkList) { fillChunk(ch, (i - 1) * C.chunkLen); i++; }
   chunkFar = (C.chunks - 2) * C.chunkLen;
-  traffic.forEach((t, k) => { t.s = 150 + k * 55; t.lat = LANES[k % LANES.length]; t.sp = 22 + Math.random() * 24; t.vs = 0; t.vlat = 0; });
+  traffic.forEach((t, k) => { t.s = 100 + k * 34; t.lat = LANES[k % LANES.length]; t.sp = 22 + Math.random() * 24; t.vs = 0; t.vlat = 0; });
   for (const p of parts) p.life = 0;
   S.best = S.best || 0;
 }
@@ -1059,7 +1059,7 @@ function updatePhysics(dt) {
       tr.lat = (Math.random() < 0.7 && near.length)
         ? near[(Math.random() * near.length) | 0]
         : LANES[(Math.random() * LANES.length) | 0];
-      let far = S.s + 150 + Math.random() * 380;
+      let far = S.s + 100 + Math.random() * 240;
       for (const o of traffic) if (o !== tr && Math.abs(o.s - far) < 26 && Math.abs(o.lat - tr.lat) < 2.6) far += 34;
       tr.s = far;
       tr.sp = 22 + Math.random() * 24;
