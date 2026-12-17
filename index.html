@@ -532,8 +532,11 @@ for (const sx of [-0.50, 0.50]) {                                               
 const wheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.26, 12);
 wheelGeo.rotateZ(Math.PI / 2);
 const wheelMat = new THREE.MeshBasicMaterial({ color: 0x07060c, fog: true });
-for (const [wx, wz] of [[-0.93, -1.38], [0.93, -1.38], [-0.93, 1.38], [0.93, 1.38]]) {
-  const w = new THREE.Mesh(wheelGeo, wheelMat); w.position.set(wx, 0.33, wz); car.add(w);
+const frontWheels = [];
+for (const [wx, wz] of [[-0.98, -1.42], [0.98, -1.42], [-0.98, 1.40], [0.98, 1.40]]) {
+  const hub = new THREE.Group(); hub.position.set(wx, 0.33, wz);
+  const w = new THREE.Mesh(wheelGeo, wheelMat); hub.add(w); car.add(hub);
+  if (wz < 0) frontWheels.push(hub);
 }
 const under = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 5.0), new THREE.MeshBasicMaterial({ map: TEX.glow, color: PAL.cyan, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
 under.rotation.x = -Math.PI / 2; under.position.y = 0.05; car.add(under);
@@ -565,7 +568,7 @@ scene.add(trBody, trCab, trLamp);
 const TR_COLS = [PAL.violet, PAL.cyan, PAL.amber, PAL.mag, new THREE.Color('#2fd1a0')];
 const traffic = [];
 for (let i = 0; i < TR_N; i++) {
-  const t = { s: 220 + i * 160, lat: [-6, -3, 0, 3, 6][i % 5], sp: 26 + Math.random() * 26, col: TR_COLS[i % TR_COLS.length] };
+  const t = { s: 220 + i * 160, lat: [-6, -3, 0, 3, 6][i % 5], sp: 26 + Math.random() * 26, vs: 0, vlat: 0, col: TR_COLS[i % TR_COLS.length] };
   traffic.push(t);
   trBody.setColorAt(i, t.col);
 }
@@ -625,7 +628,8 @@ for (let i = 0; i < SL_N; i++) {
 const S = {
   mode: 'menu', s: 0, lat: 0, latVel: 0, speed: 0, boost: 0,
   timer: C.timerStart, gates: 0, dist: 0, top: 0, best: 0,
-  shake: 0, hitCool: 0, startedAt: 0, offroad: 0
+  shake: 0, hitCool: 0, startedAt: 0, offroad: 0,
+  heading: 0, yawRate: 0, recovery: 0, hitStop: 0, camKick: 0, impact: 0
 };
 try { S.best = parseFloat(localStorage.getItem('apexrun.best') || '0') || 0; } catch (e) {}
 
@@ -664,7 +668,8 @@ function audioInit() {
 function audioEngine(ratio) {
   if (!Audio_.eng) return;
   const t = Audio_.ctx.currentTime;
-  const f = 46 + ratio * 150;
+  const dip = 1 - 0.35 * S.recovery;
+  const f = (46 + ratio * 150) * dip;
   Audio_.eng.o1.frequency.setTargetAtTime(f, t, 0.06);
   Audio_.eng.o2.frequency.setTargetAtTime(f * 1.51, t, 0.06);
   Audio_.eng.lp.frequency.setTargetAtTime(380 + ratio * 1500, t, 0.08);
@@ -672,7 +677,7 @@ function audioEngine(ratio) {
   Audio_.wind.g.gain.setTargetAtTime(S.mode === 'run' ? ratio * ratio * 0.05 : 0.0, t, 0.12);
   Audio_.wind.bp.frequency.setTargetAtTime(600 + ratio * 1400, t, 0.1);
 }
-function sfxHit() {
+function sfxHit(power = 0.6) {
   if (!Audio_.ctx || !Audio_.on) return;
   const ctx = Audio_.ctx, t = ctx.currentTime;
   const n = ctx.createBufferSource(), len = 0.3 * ctx.sampleRate;
@@ -680,7 +685,8 @@ function sfxHit() {
   for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2);
   n.buffer = b;
   const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
-  const g = ctx.createGain(); g.gain.value = 0.5;
+  const g = ctx.createGain(); g.gain.value = 0.18 + 0.55 * power;
+  lp.frequency.value = 500 + 900 * power;
   n.connect(lp); lp.connect(g); g.connect(Audio_.master); n.start(t);
 }
 function sfxBlip(freq, dur, vol) {
@@ -773,6 +779,7 @@ function startRun() {
   S.mode = 'run'; S.s = 0; S.lat = 0; S.latVel = 0; S.speed = 26;
   S.boost = 0; S.timer = C.timerStart; S.gates = 0; S.dist = 0; S.top = 0;
   S.shake = 0; S.hitCool = 0; S.offroad = 0; S.startedAt = performance.now();
+  S.heading = 0; S.yawRate = 0; S.recovery = 0; S.hitStop = 0; S.camKick = 0; S.impact = 0;
   el.menu.classList.add('hide'); el.over.classList.add('hide');
   document.body.classList.add('playing');
   el.best.textContent = (S.best / 1000).toFixed(2) + ' KM';
@@ -781,7 +788,7 @@ function startRun() {
   let i = 0;
   for (const ch of chunkList) { fillChunk(ch, (i - 1) * C.chunkLen); i++; }
   chunkFar = (C.chunks - 2) * C.chunkLen;
-  traffic.forEach((t, k) => { t.s = 240 + k * 150; });
+  traffic.forEach((t, k) => { t.s = 240 + k * 150; t.vs = 0; t.vlat = 0; });
   for (const p of parts) p.life = 0;
   S.best = S.best || 0;
 }
@@ -898,6 +905,74 @@ function syncTraffic() {
   }
   trBody.instanceMatrix.needsUpdate = true; trCab.instanceMatrix.needsUpdate = true; trLamp.instanceMatrix.needsUpdate = true;
 }
+/* ---------------- collision model (2D impulse, cheap) ---------------- */
+const CAR = { m: 1.0, I: 1.9, halfW: 0.98, halfL: 2.2, torque: 0.5 };
+const TR_M = 1.15;
+
+function collide(tr, dLat, dS, px, py, pz, f) {
+  // normal points from the player toward the traffic car, in (lat, s) space
+  const len = Math.hypot(dLat, dS) || 1;
+  const nLat = dLat / len, nS = dS / len;
+  // closing speed along that normal (positive = closing)
+  const approach = (S.latVel - tr.vlat) * nLat + (S.speed - (tr.sp + tr.vs)) * nS;
+  if (approach <= 0) return;
+  const e = 0.22;
+  const j = (1 + e) * approach / (1 / CAR.m + 1 / TR_M);
+  // linear impulse on both bodies (player is pushed away from the contact)
+  S.latVel -= (j / CAR.m) * nLat;
+  S.speed  -= (j / CAR.m) * nS;
+  tr.vlat  += (j / TR_M) * nLat;
+  tr.vs    += (j / TR_M) * nS;
+  // lever arm: contact at the player's corner facing the traffic car
+  const rLat = (dLat >= 0 ? 1 : -1) * CAR.halfW;
+  const rS   = (dS >= 0 ? 1 : -1) * CAR.halfL;
+  const FLat = -(j) * nLat, FS = -(j) * nS;
+  S.yawRate += ((rLat * FS - rS * FLat) / CAR.I) * CAR.torque;
+  if (S.yawRate > 2.4) S.yawRate = 2.4;
+  if (S.yawRate < -2.4) S.yawRate = -2.4;
+  // energy drives every piece of feedback
+  const E = 0.5 * approach * approach;
+  S.hitCool = 0.45;
+  S.recovery = Math.min(1, 0.22 + E / 240);
+  S.shake = Math.min(1.4, 0.35 + E / 55);
+  S.camKick += (dLat >= 0 ? -1 : 1) * Math.min(0.5, E / 260);
+  S.impact = Math.min(1, E / 120);
+  if (E > 42) S.hitStop = 0.055;             // hit-stop only on heavy impacts
+  if (S.speed < 6) S.speed = 6;
+  sfxHit(Math.min(1, E / 90));
+  const n = Math.min(26, 5 + Math.round(E / 4));
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 3 + Math.random() * (5 + E * 0.12);
+    spawn(px + nLat * 1.1, py + 0.75, pz - nS * 1.1,
+          Math.sin(a) * sp, 1.5 + Math.random() * 5, Math.cos(a) * sp - S.speed * 0.15,
+          4 + Math.random() * 7, 0.35 + Math.random() * 0.4,
+          Math.random() < 0.45 ? PAL.white : PAL.amber);
+  }
+}
+
+function barrierHit(side) {
+  // road edge as a wall: grind, scrub speed, kick the nose back in line
+  const outward = side * S.latVel;
+  if (outward > 1.5) {
+    const E = 0.5 * outward * outward;
+    S.latVel = -outward * 0.30 * side;
+    S.speed *= 1 - Math.min(0.35, outward / 90);
+    S.yawRate -= side * Math.min(1.8, outward * 0.05);
+    S.shake = Math.max(S.shake, Math.min(1.0, 0.3 + E / 70));
+    S.recovery = Math.max(S.recovery, Math.min(0.7, E / 90));
+    S.hitCool = Math.max(S.hitCool, 0.2);
+    sfxHit(Math.min(0.7, E / 110));
+    const f = frameAt(S.s);
+    for (let i = 0; i < 8; i++) {
+      spawn(f.x + f.rxx * (S.lat + side * 0.9), f.y + 0.5, f.z + f.rxz * (S.lat + side * 0.9),
+            side * (1 + Math.random() * 3), 1 + Math.random() * 3, 4 + Math.random() * 5,
+            3 + Math.random() * 4, 0.3 + Math.random() * 0.3, PAL.amber);
+    }
+  }
+  S.lat = side * (C.shoulder - 1.1);
+  S.latVel *= 0.4;
+}
+
 /* ---------------- physics + game rules ---------------- */
 function updatePhysics(dt) {
   const st = steer();
@@ -912,16 +987,24 @@ function updatePhysics(dt) {
   else S.speed = Math.max(target, S.speed - Math.abs(accel) * dt);
   if (S.offroad > 0) S.speed *= Math.pow(0.55, dt);
 
-  // lateral
-  S.latVel += st * C.steerAccel * dt * (0.45 + 0.55 * ratio);
+  // lateral (authority and grip fall away for a moment after a hit)
+  const authority = 1 - 0.62 * S.recovery;
+  const grip = C.grip * (1 - 0.45 * S.recovery);
+  S.latVel += st * C.steerAccel * authority * dt * (0.45 + 0.55 * ratio);
   const hd = (Math.atan2(rxd(S.s + 5), 1) - Math.atan2(rxd(S.s - 5), 1)) / 10;
   S.latVel -= hd * S.speed * S.speed * 0.0075 * dt;
   if (st === 0) S.latVel -= S.lat * 0.55 * dt;   // soft centring: no hands, no drift into the verge
-  S.latVel *= Math.exp(-C.grip * dt);
+  // yaw: the spin from a hit decays through the tyres and pulls back toward the road
+  S.yawRate -= S.heading * 3.4 * (1 - S.recovery) * dt;
+  S.yawRate *= Math.exp(-4.2 * dt);
+  S.heading += S.yawRate * dt;
+  if (S.heading > 0.42) { S.heading = 0.42; S.yawRate *= 0.4; }
+  if (S.heading < -0.42) { S.heading = -0.42; S.yawRate *= 0.4; }
+  S.latVel *= Math.exp(-grip * dt);
   S.lat += S.latVel * dt;
   const lim = C.shoulder - 1.1;
-  if (S.lat > lim) { S.lat = lim; S.latVel *= -0.25; }
-  if (S.lat < -lim) { S.lat = -lim; S.latVel *= -0.25; }
+  if (S.lat > lim) barrierHit(1);
+  if (S.lat < -lim) barrierHit(-1);
   const onRoad = Math.abs(S.lat) < C.roadHalf - 0.4;
   S.offroad = onRoad ? Math.max(0, S.offroad - dt * 3) : Math.min(1, S.offroad + dt * 2);
   if (!onRoad) S.shake = Math.max(S.shake, 0.35);
@@ -952,30 +1035,29 @@ function updatePhysics(dt) {
         spawn(0, 0, 0, 0, 0, 0, 0, 0.01, PAL.amber);
     }
   }
-  // traffic
+  // ---- traffic: momentum transfer, yaw from the lever arm, recovery window
   const f = frameAt(S.s);
   const px = f.x + f.rxx * S.lat, py = f.y, pz = f.z + f.rxz * S.lat;
   if (S.hitCool > 0) S.hitCool -= dt;
+  if (S.recovery > 0) S.recovery = Math.max(0, S.recovery - dt * 1.15);
   for (const tr of traffic) {
-    tr.s += tr.sp * dt;
+    tr.s += (tr.sp + tr.vs) * dt;
+    tr.lat += tr.vlat * dt;
+    tr.vlat *= Math.exp(-2.2 * dt);
+    tr.vs *= Math.exp(-1.6 * dt);
+    if (tr.lat > 7.4) { tr.lat = 7.4; tr.vlat *= -0.3; }
+    if (tr.lat < -7.4) { tr.lat = -7.4; tr.vlat *= -0.3; }
     if (tr.s < S.s - 60) {
       tr.s = S.s + 420 + Math.random() * 780;
       tr.lat = LANES[(Math.random() * LANES.length) | 0];
       tr.sp = 24 + Math.random() * 30;
+      tr.vs = 0; tr.vlat = 0;
       continue;
     }
-    if (S.hitCool <= 0 && Math.abs(tr.s - S.s) < 4.4 && Math.abs(tr.lat - S.lat) < 2.25) {
-      S.hitCool = 0.55; S.speed *= 0.5; S.shake = 1.0;
-      S.latVel += (S.lat > tr.lat ? 1 : -1) * 9;
-      sfxHit();
-      for (let i = 0; i < 16; i++) {
-        const a = Math.random() * Math.PI * 2;
-        spawn(px + Math.sin(a) * 1.2, py + 0.8, pz - 1.6,
-              Math.sin(a) * (4 + Math.random() * 9), 1 + Math.random() * 5,
-              Math.cos(a) * 4 - S.speed * 0.12, 5 + Math.random() * 6, 0.45 + Math.random() * 0.3,
-              Math.random() < 0.5 ? PAL.amber : PAL.white);
-      }
-    }
+    const dLat = tr.lat - S.lat, dS = tr.s - S.s;
+    if (Math.abs(dS) > 4.5 || Math.abs(dLat) > 2.4) continue;
+    if (S.hitCool > 0) continue;
+    collide(tr, dLat, dS, px, py, pz, f);
   }
   // wheel dust
   if (S.speed > 30 && Math.random() < 0.55) {
@@ -1048,10 +1130,12 @@ function updateCamera(dt, t) {
   const px = f.x + f.rxx * S.lat, py = f.y, pz = f.z + f.rxz * S.lat;
   car.position.set(px, py + 0.02, pz);
   car.rotation.order = 'YXZ';
-  car.rotation.y = Math.atan2(f.tx, -f.tz);
-  car.rotation.z = THREE.MathUtils.lerp(car.rotation.z, -S.latVel * 0.011, 0.15);
+  car.rotation.y = Math.atan2(f.tx, -f.tz) + S.heading;
+  car.rotation.z = THREE.MathUtils.lerp(car.rotation.z, -S.latVel * 0.010 - S.yawRate * 0.05, 0.18);
   car.rotation.x = THREE.MathUtils.lerp(car.rotation.x, -0.012 - (S.boost > 0 ? 0.035 : 0), 0.1);
   exhaust.material.opacity = S.boost > 0 ? 0.85 : Math.max(0, (ratio - 0.75)) * 1.6;
+  const stv = steer() * 0.42;
+  for (const w of frontWheels) w.rotation.y = THREE.MathUtils.lerp(w.rotation.y, stv, 0.25);
 
   if (S.mode === 'run') {
     const back = 9.4 + ratio * 2.0;
@@ -1063,12 +1147,14 @@ function updateCamera(dt, t) {
     const fa = frameAt(S.s + 30);
     lookAt.set(fa.x + fa.rxx * (S.lat * 0.8), fa.y + 0.9, fa.z + fa.rxz * (S.lat * 0.8));
     camera.position.copy(camPos);
+    S.camKick *= Math.exp(-6 * dt);
     if (S.shake > 0.01) {
       const m = S.shake * S.shake * 0.5;
       camera.position.x += (Math.random() - 0.5) * m;
       camera.position.y += (Math.random() - 0.5) * m;
     }
     camera.lookAt(lookAt);
+    camera.rotateZ(S.camKick * 0.35);
     camera.fov = FOV_BASE + ratio * 15 + (S.boost > 0 ? 4 : 0);
     camera.updateProjectionMatrix();
   } else {
@@ -1124,7 +1210,9 @@ function frame(now) {
 
   const t0 = performance.now();
   if (S.mode === 'run') {
-    updatePhysics(dt);
+    let simDt = dt;
+    if (S.hitStop > 0) { S.hitStop -= dt; simDt = dt * 0.14; }   // brief time dilation on a heavy hit
+    updatePhysics(simDt);
     recycleWorld();
     hudUpdate(dt);
   }
@@ -1173,9 +1261,19 @@ window.__game = {
                   w: VW, h: VH, calls: renderer.info.render.calls,
                   tris: renderer.info.render.triangles, mode: S.mode,
                   speed: +S.speed.toFixed(1), dist: +S.dist.toFixed(1), gates: S.gates,
-                  timer: +S.timer.toFixed(1), tier: perf.tier }),
+                  timer: +S.timer.toFixed(1), tier: perf.tier,
+                  heading: +S.heading.toFixed(3), yawRate: +S.yawRate.toFixed(3),
+                  latVel: +S.latVel.toFixed(2), lat: +S.lat.toFixed(2),
+                  recovery: +S.recovery.toFixed(2), hitStop: +S.hitStop.toFixed(3), shake: +S.shake.toFixed(2) }),
   dbg: () => ({ frames: perf.frames, prof: { phys: +prof.phys.toFixed(2), scene: +prof.scene.toFixed(2), misc: +prof.misc.toFixed(2), draw: +prof.draw.toFixed(2) }, avgMs: +perf.avgMs.toFixed(1), pr: +PR.toFixed(2), maxPR: perf.maxPR, dpr: devicePixelRatio }),
   setInput: o => Object.assign(ext, o),
+  // verification helper: park a traffic car in the player's path with a lateral offset
+  stageHit: (latOff, aheadS) => {
+    const tr = traffic[0];
+    tr.s = S.s + (aheadS ?? 12); tr.lat = S.lat + (latOff ?? 0.6);
+    tr.sp = 30; tr.vs = 0; tr.vlat = 0;
+    return { s: tr.s, lat: tr.lat };
+  },
   setMode: m => { S.mode = m; },
   S, C
 };
