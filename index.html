@@ -858,7 +858,7 @@ function fillReflStrip(item) {
    only layer 1 (sky, car, traffic, gates, pylons, city), never the
    road or the verges, at a fraction of screen resolution.
    ============================================================ */
-const REFL = { rt: null, cam: null, ok: false, every: 2, frame: 0, planeY: 0, scale: 0.25, mat: new THREE.Matrix4(), str: Q.get('refl') === '1' ? 1.0 : 0.0, live: Q.get('refl') === '1' };
+const REFL = { rt: null, cam: null, ok: false, every: 2, frame: 0, planeY: 0, scale: 0.25, mat: new THREE.Matrix4(), str: Q.get('norefl') === '1' ? 0.0 : 1.0, live: Q.get('norefl') !== '1' };
 (function initReflection() {
   try {
     const type = renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
@@ -1266,6 +1266,8 @@ function startRun() {
   audioInit();
   if (Audio_.ctx && Audio_.ctx.state === 'suspended') Audio_.ctx.resume();
   S.mode = 'run'; S.s = 0; S.lat = 0; S.latVel = 0; S.speed = 26;
+  A.s = 0; A.lat = 0; A.u = 26; A.wlat = 0; A.h = 0; A.w = 0; A.delta = 0;
+  A.pitch = 0; A.roll = 0; A.y = 0; A.yV = 0; A.latG = 0; A.longG = 0; A.gripUse = 0;
   S.boost = 0; S.timer = C.timerStart; S.gates = 0; S.dist = 0; S.top = 0;
   S.shake = 0; S.hitCool = 0; S.offroad = 0; S.startedAt = performance.now();
   S.heading = 0; S.yawRate = 0; S.recovery = 0; S.hitStop = 0; S.camKick = 0; S.impact = 0;
@@ -1461,47 +1463,139 @@ function barrierHit(side) {
   S.lat = side * (C.shoulder - 1.1);
   S.latVel *= 0.4;
 }
-/* ---------------- physics + game rules ---------------- */
+/* ---------------- physics: two-axle model with load transfer ----------------
+   Constants from the core redesign: 1100 kg, 2.6 m wheelbase, 0.45 m CG,
+   55/45 split, 1.3 g lateral and 2.0 g braking, peak slip 8 deg with a flat
+   top from 6 to 11, steering lock 34 deg at rest falling to 8 deg at top speed.
+   The car is simulated in the road frame: forward along the road, lateral
+   across it, plus a heading offset from the tangent that steering changes. */
+const V = {
+  m: 1100, L: 2.6, h: 0.45, tw: 1.62, Iz: 1750,
+  a: 0.45 * 2.6, b: 0.55 * 2.6,          // CG to front / rear axle
+  muLat: 1.30, muBrake: 2.00,
+  peakSlip: 0.14,                          // 8 degrees
+  lockRest: 34 * Math.PI / 180, lockTop: 8 * Math.PI / 180,
+  drag: 0.00042, roll: 0.06,
+  assist: 0.55                             // 0 = raw, 1 = rails; forgiving by default
+};
+/* fixed sub-steps: the tyre model is stiff, and an explicit step at 16 Hz rings */
 function updatePhysics(dt) {
-  const st = steer();
-  const ratio = S.speed / C.maxSpeed;
-  // longitudinal
-  let target, accel;
-  if (S.boost > 0) { S.boost -= dt; target = C.maxSpeed * 1.16; accel = 78; }
-  else if (input.brake || ext.brake) { target = 14; accel = -78; }
-  else if (input.gas || ext.gas) { target = C.maxSpeed; accel = 30; }
-  else { target = C.cruise; accel = S.speed < target ? 13 : -9; }
-  if (S.speed < target) S.speed = Math.min(target, S.speed + Math.abs(accel) * dt);
-  else S.speed = Math.max(target, S.speed - Math.abs(accel) * dt);
-  if (S.offroad > 0) S.speed *= Math.pow(0.55, dt);
+  let left = Math.min(dt, 0.12);
+  const hMax = 1 / 240;
+  let guard = 0;
+  while (left > 0.0001 && guard++ < 40) {
+    const h = Math.min(hMax, left);
+    stepPhysics(h);
+    left -= h;
+    if (S.mode !== 'run') break;
+  }
+}
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+/* signed curvature of the centreline at arc position s (1/m); positive turns right */
+function roadCurvature(s) {
+  const d = 4;
+  const t0 = Math.atan2(rxd(s - d), 1), t1 = Math.atan2(rxd(s + d), 1);
+  let dt = t1 - t0;
+  while (dt > Math.PI) dt -= Math.PI * 2;
+  while (dt < -Math.PI) dt += Math.PI * 2;
+  return dt / (2 * d);
+}
+const A = { s: 0, lat: 0, u: 0, wlat: 0, h: 0, w: 0, delta: 0, pitch: 0, roll: 0,
+            y: 0, yV: 0, slipF: 0, slipR: 0, latG: 0, longG: 0, gripUse: 0 };
 
-  // lateral (authority and grip fall away for a moment after a hit)
-  const authority = 1 - 0.62 * S.recovery;
-  const grip = C.grip * (1 - 0.45 * S.recovery);
-  S.latVel += st * C.steerAccel * authority * dt * (0.45 + 0.55 * ratio);
-  const hd = (Math.atan2(rxd(S.s + 5), 1) - Math.atan2(rxd(S.s - 5), 1)) / 10;
-  S.latVel -= hd * S.speed * S.speed * 0.0075 * dt;
-  if (st === 0) S.latVel -= S.lat * 0.55 * dt;   // soft centring: no hands, no drift into the verge
-  // yaw: the spin from a hit decays through the tyres and pulls back toward the road
-  S.yawRate -= S.heading * 3.4 * (1 - S.recovery) * dt;
-  S.yawRate *= Math.exp(-4.2 * dt);
-  S.heading += S.yawRate * dt;
-  if (S.heading > 0.42) { S.heading = 0.42; S.yawRate *= 0.4; }
-  if (S.heading < -0.42) { S.heading = -0.42; S.yawRate *= 0.4; }
-  S.latVel *= Math.exp(-grip * dt);
-  S.lat += S.latVel * dt;
+function roadHeightAt(s, lat) { return roadShape(s, lat); }
+
+function stepPhysics(dt) {
+  const st = steer();
+  const speed = Math.max(0, S.speed);
+  const ratio = Math.min(1.2, speed / C.maxSpeed);
+
+  // ---- steering: speed sensitive lock, rate limited (a hand is not an instant)
+  // usable lock is set by the grip available at this speed: a real car cannot
+  // hold 26 degrees at 100 km/h, it just spins. Below ~30 km/h the full lock returns.
+  const lockGrip = (V.L * V.muLat * 9.81) / Math.max(9, speed * speed);
+  const lock = clamp(lockGrip, 0.032, V.lockRest);
+  const wantDelta = st * lock;
+  const rate = 6.5;
+  A.delta += Math.max(-rate * dt, Math.min(rate * dt, wantDelta - A.delta));
+
+  // ---- longitudinal request
+  const throttle = (input.gas || ext.gas) ? 1 : 0;
+  const braking = (input.brake || ext.brake) ? 1 : 0;
+  let Fx = 0;
+  if (S.boost > 0) { S.boost -= dt; Fx = 0.62 * V.m * 9.81 * 0.55; }
+  else if (braking) Fx = -V.muBrake * V.m * 9.81 * 0.72;
+  else if (throttle) Fx = Math.min(0.62 * V.m * 9.81 * 0.5, (C.maxSpeed * 1.02 - speed) * 130);
+  else Fx = -(6 + speed * 1.4);
+  if (S.offroad > 0) Fx -= speed * 9 * S.offroad;
+
+  // ---- loads: static split, then transfer under braking/throttle and in a corner
+  const g = 9.81;
+  const axPrev = A.longG;
+  const Wf0 = V.m * g * V.b / V.L, Wr0 = V.m * g * V.a / V.L;
+  const transfer = (axPrev * V.m * V.h) / V.L;
+  const latTransfer = (A.latG * V.m * V.h) / V.tw;
+  const Fzf = Math.max(0.18 * Wf0, Wf0 - transfer - Math.abs(latTransfer) * 0.5);
+  const Frz = Math.max(0.18 * Wr0, Wr0 + transfer - Math.abs(latTransfer) * 0.5);
+
+  // ---- body-frame velocities from the road-frame state
+  const ch = Math.cos(A.h), sh = Math.sin(A.h);
+  const vLong = A.u * ch + A.wlat * sh;
+  const vLat = -A.u * sh + A.wlat * ch;
+  const curv = roadCurvature(S.s);
+  const wAbs = A.w;                          // yaw rate in the road frame; curvature enters as the centrifugal term below
+
+  // ---- slip angles per axle
+  const vSafe = Math.max(6, Math.abs(vLong));
+  const slipF = Math.atan2(vLat + wAbs * V.a, vSafe) - A.delta * Math.sign(vLong || 1);
+  const slipR = Math.atan2(vLat - wAbs * V.b, vSafe);
+  A.slipF = slipF; A.slipR = slipR;
+
+  // ---- tyre force: cornering stiffness, saturating with a flat top, capped by the grip circle
+  const capF = Math.sqrt(Math.max(0, Math.pow(V.muLat * Fzf, 2) - Math.pow(Fx * 0.62, 2)));
+  const capR = Math.sqrt(Math.max(0, Math.pow(V.muLat * Frz * (1 - 0.28 * throttle), 2) - Math.pow(Fx * 0.38, 2)));
+  const Cf = (V.muLat * Fzf) / V.peakSlip, Cr = (V.muLat * Frz) / V.peakSlip;
+  const Fyf = -clamp(-Cf * slipF, -capF, capF);
+  const Fyr = -clamp(-Cr * slipR, -capR, capR);
+
+  // ---- yaw moment from the two axles
+  const Mz = V.a * Fyf * Math.cos(A.delta) - V.b * Fyr;
+  A.w += (Mz / V.Iz) * dt;
+  A.w *= Math.exp(-2.4 * dt);                 // yaw damping: keeps the limit catchable
+  A.h += A.w * dt;
+  A.h = clamp(A.h, -1.35, 1.35);
+
+  // ---- lateral dynamics in the road frame, with the corner pushing the car out
+  const aLatBody = (Fyf + Fyr) / V.m;
+  const aLatRoad = aLatBody * ch + curv * A.u * A.u;
+  const aLongRoad = (Fx * ch - (Fyf + Fyr) * sh) / V.m - V.drag * A.u * Math.abs(A.u) - V.roll * A.u * 0.02;
+  A.latG = aLatRoad / g; A.longG = aLongRoad / g;
+  A.wlat += aLatRoad * dt;
+  A.u = Math.max(0, A.u + aLongRoad * dt);
+  A.wlat *= Math.exp(-2.2 * dt);              // tyre scrub
+
+  // ---- write back to the game state the rest of the game reads
+  S.speed = Math.hypot(A.u, A.wlat) * (vLong < 0 ? -1 : 1);
+  if (S.speed < 0) S.speed = 0;
+  S.heading = A.h;
+  S.yawRate = A.w;
+  S.latVel = A.wlat;
+
+  // ---- advance along the road
+  const prevS = S.s;
+  const ds = A.u * ch + A.wlat * sh;
+  const dl = -A.u * sh + A.wlat * ch;
+  S.s = S.s + Math.max(0, ds) * dt;
+  S.lat += dl * dt;
+  S.dist += Math.max(0, ds) * dt;
+  S.top = Math.max(S.top, S.speed);
+
   const lim = C.shoulder - 1.1;
   if (S.lat > lim) barrierHit(1);
   if (S.lat < -lim) barrierHit(-1);
   const onRoad = Math.abs(S.lat) < C.roadHalf - 0.4;
   S.offroad = onRoad ? Math.max(0, S.offroad - dt * 3) : Math.min(1, S.offroad + dt * 2);
   if (!onRoad) S.shake = Math.max(S.shake, 0.35);
-
-  // advance
-  const prevS = S.s;
-  S.s += S.speed * dt;
-  S.dist += S.speed * dt;
-  S.top = Math.max(S.top, S.speed);
 
   // clock
   S.timer -= dt;
@@ -1596,51 +1690,71 @@ function updateSpeedLines(dt, ratio) {
 }
 
 function updateCamera(dt, t) {
-  const ratio = S.speed / C.maxSpeed;
+  const ratio = Math.min(1.2, S.speed / C.maxSpeed);
   const f = frameAt(S.s);
-  const px = f.x + f.rxx * S.lat, py = f.y, pz = f.z + f.rxz * S.lat;
-  car.position.set(px, py + 0.02, pz);
-  car.rotation.order = 'YXZ';
-  car.rotation.y = Math.atan2(f.tx, -f.tz) + S.heading;
-  car.rotation.z = THREE.MathUtils.lerp(car.rotation.z, -S.latVel * 0.010 - S.yawRate * 0.05, 0.18);
-  car.rotation.x = THREE.MathUtils.lerp(car.rotation.x, -0.012 - (S.boost > 0 ? 0.035 : 0), 0.1);
-  exhaust.material.opacity = S.boost > 0 ? 0.85 : Math.max(0, (ratio - 0.75)) * 1.6;
-  const stv = steer() * 0.42;
-  for (const w of frontWheels) w.rotation.y = THREE.MathUtils.lerp(w.rotation.y, stv, 0.25);
+  const px = f.x + f.rxx * S.lat, pz = f.z + f.rxz * S.lat;
+  const roadYaw = Math.atan2(f.tx, -f.tz);
 
+  // ---- the car sits on the surface: four wheel heights, then a spring
+  const hFL = roadShape(S.s + 1.42, S.lat - 0.98), hFR = roadShape(S.s + 1.42, S.lat + 0.98);
+  const hRL = roadShape(S.s - 1.42, S.lat - 0.98), hRR = roadShape(S.s - 1.42, S.lat + 0.98);
+  const surfY = (hFL + hFR + hRL + hRR) * 0.25;
+  const tgtPitch = Math.atan2((hRL + hRR) * 0.5 - (hFL + hFR) * 0.5, 2.84);
+  const tgtRoll = Math.atan2((hFL + hRL) * 0.5 - (hFR + hRR) * 0.5, 1.96);
+  const k = 1 - Math.exp(-16 * dt);
+  A.yV += (surfY - A.y) * 260 * dt;          // spring
+  A.yV *= Math.exp(-9 * dt);                 // damper
+  A.y += A.yV * dt;
+  if (A.y < -0.35) { A.y = -0.35; A.yV = 0; }
+  if (A.y > 0.35) { A.y = 0.35; A.yV = 0; }
+  A.pitch += (tgtPitch - A.pitch) * k;
+  A.roll += (tgtRoll - A.roll) * k;
+
+  const yaw = roadYaw + S.heading;
+  car.position.set(px, f.y + A.y + 0.02, pz);
+  car.rotation.order = 'YXZ';
+  car.rotation.y = yaw;
+  // body attitude: the road under it, plus dive and squat from load
+  car.rotation.x = A.pitch - A.longG * 0.012;
+  car.rotation.z = A.roll - A.latG * 0.028;
+
+  exhaust.material.opacity = S.boost > 0 ? 0.85 : Math.max(0, (ratio - 0.75)) * 1.6;
+  const stv = A.delta * 1.2;
+  for (const w of frontWheels) w.rotation.y = THREE.MathUtils.lerp(w.rotation.y, stv, 0.35);
+
+  const fwdX = -Math.sin(yaw), fwdZ = -Math.cos(yaw);
   if (S.mode === 'run') {
-    const back = 9.4 + ratio * 2.0;
-    const fb = frameAt(S.s - back);
-    const clat = S.lat * 0.52;
-    const want = tmpV.set(fb.x + fb.rxx * clat, fb.y + 5.0 + ratio * 0.5, fb.z + fb.rxz * clat);
-    const k = 1 - Math.exp(-8.5 * dt);
-    camPos.lerp(want, k);
-    const fa = frameAt(S.s + 30);
-    lookAt.set(fa.x + fa.rxx * (S.lat * 0.8), fa.y + 0.9, fa.z + fa.rxz * (S.lat * 0.8));
+    // low and close, aimed where the car is going: a slide rotates the world
+    const back = 6.4 + ratio * 0.7, up = 2.15 + ratio * 0.2;
+    const want = tmpV.set(px - fwdX * back, f.y + A.y + up, pz - fwdZ * back);
+    const kk = 1 - Math.exp(-11 * dt);
+    camPos.lerp(want, kk);
+    lookAt.set(px + fwdX * 46, f.y + A.y + 2.6, pz + fwdZ * 46);
     camera.position.copy(camPos);
     S.camKick *= Math.exp(-6 * dt);
     if (S.shake > 0.01) {
-      const m = S.shake * S.shake * 0.5;
+      const m = S.shake * S.shake * 0.45;
       camera.position.x += (Math.random() - 0.5) * m;
       camera.position.y += (Math.random() - 0.5) * m;
     }
     camera.lookAt(lookAt);
-    camera.rotateZ(S.camKick * 0.35);
-    camera.fov = FOV_BASE + ratio * 15 + (S.boost > 0 ? 4 : 0);
+    camera.rotateZ(S.camKick * 0.35 - A.latG * 0.012);
+    // field of view: the strongest measured lever on perceived speed
+    const wantFov = 62 + ratio * 22 + (S.boost > 0 ? 5 : 0);
+    camera.fov += (wantFov - camera.fov) * (1 - Math.exp(-dt / 0.25));
     camera.updateProjectionMatrix();
   } else {
-    // slow cinematic orbit around the car
     const a = t * 0.18;
-    camPos.set(px + Math.sin(a) * 7.5, py + 3.2 + Math.sin(a * 0.7) * 0.5, pz + Math.cos(a) * 7.5);
+    camPos.set(px + Math.sin(a) * 7.5, f.y + 3.2 + Math.sin(a * 0.7) * 0.5, pz + Math.cos(a) * 7.5);
     camera.position.copy(camPos);
-    lookAt.set(px, py + 1.0, pz);
+    lookAt.set(px, f.y + 1.0, pz);
     camera.lookAt(lookAt);
-    if (camera.fov !== 58) { camera.fov = 58; camera.updateProjectionMatrix(); }
+    if (Math.abs(camera.fov - 58) > 0.05) { camera.fov = 58; camera.updateProjectionMatrix(); }
   }
   // the sun's shadow frustum has to travel with the car, or nothing casts
-  sun.target.position.set(px, py, pz);
+  sun.target.position.set(px, f.y, pz);
   sun.target.updateMatrixWorld();
-  sun.position.set(px + SUN_DIR.x * 150, py + SUN_DIR.y * 150, pz + SUN_DIR.z * 150);
+  sun.position.set(px + SUN_DIR.x * 150, f.y + SUN_DIR.y * 150, pz + SUN_DIR.z * 150);
   sky.position.copy(camera.position);
   ground.position.x = camera.position.x;
   ground.position.z = camera.position.z;
@@ -1954,7 +2068,7 @@ const compMat = new THREE.ShaderMaterial({
         if (w > 0.004) {
           float roadZ = lin(texture2D(uMaskDepth, vUv).x);
           float sceneZ = lin(texture2D(uDepth, vUv).x);
-          if (sceneZ > roadZ - 0.55) c += texture2D(uRefl, vUv).rgb * w;
+          if (sceneZ > roadZ - 0.55) c += texture2D(uRefl, vUv).rgb * w * 2.0;
         }
       }
       if (uFogOn > 0.5) {
@@ -2202,20 +2316,23 @@ function autoPick() {
   setTier(id, false);
   QUAL.auto = true;
 }
-const adaptState = { floor: 0, ceil: 3, lastEval: 0 };
+const adaptState = { floor: 0, ceil: 3, lastEval: 0, raises: 0, since: 0 };
 function adaptQuality(now) {
   if (!QUAL.auto) return;
-  if (now - adaptState.lastEval < 1200) return;
+  // the first two seconds are shader compilation, not the steady state: never judge on them
+  if (!perf.since) perf.since = now;
+  if (now - perf.since < 2500) return;
+  if (now - adaptState.lastEval < 1500) return;
   adaptState.lastEval = now;
   const ms = perf.avgMs;
   const id = QUAL.tier;
-  if (ms > 19.5 && id > adaptState.floor) {
-    adaptState.ceil = Math.min(adaptState.ceil, id - 1);
+  if (ms > 19.5 && id > 0) {
     setTier(id - 1, false);
+    adaptState.raises = Math.max(0, adaptState.raises - 1);
     qMsg = 'QUALITY DROPPED TO ' + QUAL.t.name + ' (' + perf.fps.toFixed(0) + ' FPS)'; qMsgT = 2.6;
-  } else if (ms < 13.2 && id < adaptState.ceil) {
-    adaptState.floor = Math.max(adaptState.floor, id + 1);
+  } else if (ms < 13.0 && id < 3 && adaptState.raises < 2) {
     setTier(id + 1, false);
+    adaptState.raises++;
     qMsg = 'QUALITY RAISED TO ' + QUAL.t.name + ' (' + perf.fps.toFixed(0) + ' FPS)'; qMsgT = 2.6;
   }
 }
@@ -2365,6 +2482,7 @@ window.__game = {
                      tex: roadMat.userData.shader && roadMat.userData.shader.uniforms.uRefl.value ? 1 : 0,
                      size: REFL.rt ? [REFL.rt.width, REFL.rt.height] : null, every: REFL.every }),
   showRT: showRT,
+  A: () => ({ u: +A.u.toFixed(2), wlat: +A.wlat.toFixed(2), h: +A.h.toFixed(3), w: +A.w.toFixed(3), delta: +A.delta.toFixed(3), y: +A.y.toFixed(3), latG: +A.latG.toFixed(2), longG: +A.longG.toFixed(2), slipF: +A.slipF.toFixed(3), slipR: +A.slipR.toFixed(3), spd: +S.speed.toFixed(1) }),
   setInput: o => Object.assign(ext, o),
   setMode: m => { S.mode = m; },
   S, C
