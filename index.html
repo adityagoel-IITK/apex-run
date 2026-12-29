@@ -1515,7 +1515,7 @@ function stepPhysics(dt) {
   // hold 26 degrees at 100 km/h, it just spins. Below ~30 km/h the full lock returns.
   const lockGrip = (V.L * V.muLat * 9.81) / Math.max(9, speed * speed);
   const lock = clamp(lockGrip, 0.032, V.lockRest);
-  const wantDelta = st * lock;
+  const wantDelta = -st * lock;   // st>0 is a right input; positive steer angle is a left turn in the y-up frame
   const rate = 6.5;
   A.delta += Math.max(-rate * dt, Math.min(rate * dt, wantDelta - A.delta));
 
@@ -1555,8 +1555,8 @@ function stepPhysics(dt) {
   const capF = Math.sqrt(Math.max(0, Math.pow(V.muLat * Fzf, 2) - Math.pow(Fx * 0.62, 2)));
   const capR = Math.sqrt(Math.max(0, Math.pow(V.muLat * Frz * (1 - 0.28 * throttle), 2) - Math.pow(Fx * 0.38, 2)));
   const Cf = (V.muLat * Fzf) / V.peakSlip, Cr = (V.muLat * Frz) / V.peakSlip;
-  const Fyf = -clamp(-Cf * slipF, -capF, capF);
-  const Fyr = -clamp(-Cr * slipR, -capR, capR);
+  const Fyf = clamp(Cf * slipF, -capF, capF);   // tyre lateral force: positive slip -> positive force, so a perturbation decays
+  const Fyr = clamp(Cr * slipR, -capR, capR);
 
   // ---- yaw moment from the two axles
   const Mz = V.a * Fyf * Math.cos(A.delta) - V.b * Fyr;
